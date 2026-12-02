@@ -1,12 +1,12 @@
 export const meta = {
   id: 'zy360.source',
   name: '360资源站',
-  version: '1.0.0',
+  version: '1.0.1',
   mature: true,
   protocol: 1,
   kind: 'source',
   description:
-    '360资源站（360zy.com）采集接口单文件数据源：首页分区、电影/连续剧/综艺/动漫/伦理片/体育/短剧七大类共 51 个栏目、关键词搜索、详情与 m3u8 直连播放；7.6 万条片库，主用接口加 7 个同库镜像域名，取流探不通自动换线；父栏目自身不挂条目，按子栏目顺序接续翻页；分片为明文 MPEG-TS，部分集数用 EXT-X-KEY 的 AES-128，宿主与播放器直取。',
+    '360资源站（360zy.com）采集接口单文件数据源：首页分区、电影/连续剧/综艺/动漫/伦理片/短剧六大类共 47 个栏目、关键词搜索、详情与 m3u8 直连播放；7.6 万条片库，主用接口加 7 个同库镜像域名，取流探不通自动换线；父栏目自身不挂条目，按子栏目顺序接续翻页；不提供体育（17 及 NBA/足球/篮球 18、41、42），条目在列表、搜索、详情、取流四条路上都挡住；分片为明文 MPEG-TS，部分集数用 EXT-X-KEY 的 AES-128，宿主与播放器直取。',
   timeouts: { read: 20, playback: 25 },
   linkDomains: ['360zy.com'],
 };
@@ -28,6 +28,11 @@ const APIS = [
 
 // 首页每个父栏目取前两个子栏目交错排（父栏目自己 ac=detail&t=<父> 返回 0 条，
 // 只能走子栏目）；改这个数字只影响首页首屏请求数。
+// 体育一律不给：体育（17）连同 NBA（18）、足球（41）、篮球（42）。
+// 父栏目编号和子栏目编号都列出来——上游 ac=detail 虽然带 type_id_1，
+// 但条目也可能只挂父栏目（顶层栏目自己就是条目的 type_id），两条都判才不漏。
+const HIDDEN_TYPES = new Set(['17', '18', '41', '42']);
+
 const HOME_KIDS = 2;
 const TODAY_HOURS = '24';
 const TREE_TTL_MS = 30 * 60 * 1000;
@@ -69,6 +74,16 @@ function imageRefOf(raw) {
     return { url, headers: { referer: DOUBAN_REFERER } };
   }
   return url;
+}
+
+// 体育条的过滤：列表、搜索、父栏目走查共用这一处，避免各自漏写。
+function visible(rows, hidden) {
+  const out = [];
+  for (const row of rows || []) {
+    if (hidden.has(String(row.type_id)) || hidden.has(String(row.type_id_1))) continue;
+    out.push(row);
+  }
+  return out;
 }
 
 // 栏目名一律读接口的 class 表，源码里只做名字归类，站点改名/加栏目不用动代码。
@@ -223,6 +238,7 @@ async function probeManifest(hg, url, ctx) {
 export default hg => {
   let tree = null;
   let pref = 0;
+  const hidden = HIDDEN_TYPES;
 
   async function call(query, ctx) {
     let lastError = null;
@@ -282,7 +298,10 @@ export default hg => {
       pidOf[id] = String(c.type_pid);
       if (String(c.type_pid) !== '0') (kids[String(c.type_pid)] = kids[String(c.type_pid)] || []).push(id);
     }
-    const tops = classes.filter(c => String(c.type_pid) === '0').map(c => String(c.type_id));
+    const tops = classes
+      .filter(c => String(c.type_pid) === '0' && !hidden.has(String(c.type_id)))
+      .map(c => String(c.type_id));
+    for (const id of Object.keys(kids)) kids[id] = kids[id].filter(k => !hidden.has(k));
     tree = { at: Date.now(), labels, pidOf, kids, tops };
     return tree;
   }
@@ -290,7 +309,7 @@ export default hg => {
   function pageOf(data, t) {
     const page = Number(data.page) || 1;
     const pageCount = Number(data.pagecount) || 1;
-    const items = (data.list || []).map(row => toItem(row, t));
+    const items = visible(data.list, hidden).map(row => toItem(row, t));
     const out = { items };
     if (page < pageCount && items.length) out.next = String(page + 1);
     if (Number(data.total) > 0) out.total = Number(data.total);
@@ -327,7 +346,7 @@ export default hg => {
       const data = await call({ ac: 'detail', t: kids[idx], pg }, ctx);
       const page = Number(data.page) || 1;
       const pageCount = Number(data.pagecount) || 1;
-      const items = (data.list || []).map(row => toItem(row, tree));
+      const items = visible(data.list, hidden).map(row => toItem(row, tree));
       if (items.length) {
         const out = { items };
         if (page < pageCount) out.next = `c${idx}:${page + 1}`;
@@ -362,7 +381,7 @@ export default hg => {
             id: 'today',
             title: '今日更新',
             layout: 'row',
-            items: today.list.map(row => toItem(row, t)),
+            items: visible(today.list, hidden).map(row => toItem(row, t)),
             more: true,
           });
         }
@@ -370,7 +389,7 @@ export default hg => {
         // 父栏目首屏：把前几个子栏目的第一页交错排，避免整屏只剩一个子栏目。
         rows.forEach((pages, i) => {
           const top = tops[i];
-          const lists = pages.filter(Boolean).map(p => p.list || []).filter(l => l.length);
+          const lists = pages.filter(Boolean).map(p => visible(p.list, hidden)).filter(l => l.length);
           if (!lists.length) return;
           const merged = [];
           const maxLen = Math.max(...lists.map(l => l.length));
@@ -391,7 +410,7 @@ export default hg => {
             id: 'latest',
             title: '最新更新',
             layout: 'row',
-            items: (latest.list || []).map(row => toItem(row, t)),
+            items: visible(latest.list, hidden).map(row => toItem(row, t)),
             more: true,
           });
         }
@@ -406,6 +425,7 @@ export default hg => {
         if (id === 'latest') return pageOf(await call({ ac: 'detail', pg }, ctx), t);
         const m = id.match(/^c(\d+)$/);
         if (!m) throw new hg.PluginError('INVALID_ARGUMENT', '未知的首页分区');
+        if (hidden.has(m[1])) throw new hg.PluginError('INVALID_ARGUMENT', '这个分类不提供');
         if (t.kids[m[1]] && t.kids[m[1]].length) {
           const walked = await walkParent(t, m[1], params.cursor, ctx);
           if (walked) return walked;
@@ -437,6 +457,7 @@ export default hg => {
         if (id === 'all') return pageOf(await call({ ac: 'detail', pg: cursorPage(params.cursor) }, ctx), t);
         if (!/^\d+$/.test(id)) throw new hg.PluginError('INVALID_ARGUMENT', '分类 ID 不合法');
         if (!t.labels[id]) throw new hg.PluginError('INVALID_ARGUMENT', '分类不存在');
+        if (hidden.has(id)) throw new hg.PluginError('INVALID_ARGUMENT', '这个分类不提供');
         if (t.kids[id] && t.kids[id].length) {
           const walked = await walkParent(t, id, params.cursor, ctx);
           if (walked) return walked;
@@ -450,6 +471,7 @@ export default hg => {
         const query = norm(params.query).trim();
         if (!query) return { items: [], next: null };
         const t = await ensureTree(ctx);
+        // pageOf 里统一过 visible()：搜索词命中体育栏目时不返回任何条目。
         return pageOf(await call({ ac: 'detail', wd: query, pg: cursorPage(params.cursor) }, ctx), t);
       },
     },
@@ -459,6 +481,9 @@ export default hg => {
         const id = String(params.id || params.mediaId || '').trim();
         if (!/^\d+$/.test(id)) throw new hg.PluginError('INVALID_ARGUMENT', '作品 ID 不合法');
         const [t, row] = await Promise.all([ensureTree(ctx), detailRow(id, ctx)]);
+        if (hidden.has(String(row.type_id)) || hidden.has(String(row.type_id_1))) {
+          throw new hg.PluginError('NOT_FOUND', '这个栏目不提供');
+        }
         const detail = toItem(row, t);
 
         const playlists = parsePlaylists(row).map(p => ({
@@ -497,6 +522,11 @@ export default hg => {
         const id = String(params.mediaId || params.id || '').trim();
         if (!/^\d+$/.test(id)) throw new hg.PluginError('INVALID_ARGUMENT', '作品 ID 不合法');
         const row = await detailRow(id, ctx);
+        // 上游体育还有几千条存量（收藏/历史里可能躺着老 id），详情不走列表，
+        // 这里不挡的话从片库点进来照样能播。
+        if (hidden.has(String(row.type_id)) || hidden.has(String(row.type_id_1))) {
+          throw new hg.PluginError('NOT_FOUND', '这个栏目不提供');
+        }
         const playlists = parsePlaylists(row);
         if (!playlists.length) throw new hg.PluginError('CONTENT_LOCKED', '该作品暂无可用播放地址');
         const playlist = playlists.find(p => p.id === params.playlistId) || playlists[0];
