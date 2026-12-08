@@ -1,11 +1,11 @@
 export const meta = {
   id: 'pianku.source',
   name: '片库',
-  version: '1.1.0',
+  version: '1.1.1',
   protocol: 1,
   kind: 'source',
   description:
-    '片库（4k01.pianku.online）：苹果CMS 模板自建站。首页分区、四个主分类与子分类、关键词搜索、详情与分集 HLS。播放页把片源写在 player_aaaa 里，其中「备用线路」「自营4K60帧」两条是直连 m3u8，腾讯/优酷/B站/爱奇艺那几条跳正版平台，按 external 交给系统打开。',
+    '片库（4k01.pianku.online）：苹果CMS 模板自建站。首页分区、四个主分类与子分类、关键词搜索、详情与分集 HLS。播放页把片源写在 player_aaaa 里，其中「备用线路」「自营4K60帧」两条是直连 m3u8，腾讯/优酷/B站/爱奇艺那几条跳正版平台，按 external 交给系统打开。自有线路一律排在前面并作为默认线路，正版平台线路排在末尾、标签写明「外部打开」。',
   mature: false,
   linkDomains: ['pianku.online'],
   defaultHeaders: {
@@ -22,6 +22,9 @@ const UA =
 // 站里同一部片子常挂五条线路：自有 m3u8 两三条，剩下的是腾讯、优酷、B站、爱奇艺的
 // 播放页。宿主 0.0.5 起支持 kind:"external"，这些地址能交给系统浏览器打开，所以不再
 // 按标签排掉，而是保留在选集里，播放时按地址类型分流。
+// 宿主默认线路取 playlists[0]（首页「直接播放」也是这样），所以自有线路必须排在前面：
+// 站里 pane 的 DOM 顺序不一定按这个来（例如「优酷」排在「自营」前面），之前会导致
+// 一点开就撞上 INTERACTION_REQUIRED「该流需要在外部应用中打开」。
 const PLATFORM_TAB = /腾讯|优酷|奇异|爱奇艺|B站|bilibili|芒果|搜狐|PPTV|咪咕|抖音|乐视|AcFun/i;
 
 const EXTERNAL_APP = [
@@ -271,7 +274,18 @@ export default function (hg) {
       playlists.push({ id: `s${sid}`, label: label.slice(0, 200), kind: 'main', episodes });
     }
 
-    return { doc, title, cover, playlists, overview, catName, year, area, meta };
+    // 自有线路优先：正版平台页只能交给系统打开，排到末尾并写明，免得默认线路落到它们身上。
+    const ownLines = [];
+    const platformLines = [];
+    for (const line of playlists) {
+      if (PLATFORM_TAB.test(line.label)) {
+        line.label = `${line.label}（外部打开）`.slice(0, 200);
+        platformLines.push(line);
+      } else ownLines.push(line);
+    }
+    const ordered = [...ownLines, ...platformLines];
+
+    return { doc, title, cover, playlists: ordered, overview, catName, year, area, meta };
   }
 
   function metaOf(detail) {

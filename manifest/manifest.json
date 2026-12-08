@@ -145,8 +145,8 @@
     {
       "id": "pianku.source",
       "name": "片库",
-      "version": "1.1.0",
-      "description": "片库（4k01.pianku.online）单文件数据源：首页九宫分区、四个主分类、关键词搜索、详情与分集 HLS；播放页把片源写在 player_aaaa 里，自有 m3u8 线路直接播，腾讯/优酷/B站/爱奇艺那几条以 external 交给系统打开",
+      "version": "1.1.1",
+      "description": "片库（4k01.pianku.online）单文件数据源：首页九宫分区、四个主分类、关键词搜索、详情与分集 HLS；播放页把片源写在 player_aaaa 里，自有 m3u8 线路一律排在最前并作为默认线路，腾讯/优酷/B站/爱奇艺那几条以 external 排在末尾交给系统打开",
       "url": "../plugins/pianku.source.js"
     },
     {
