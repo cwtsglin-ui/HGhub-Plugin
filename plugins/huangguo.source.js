@@ -1,10 +1,12 @@
 export const meta = {
   id: 'huangguo.source',
   name: '黄果短剧',
-  version: '1.0.1',
+  version: '1.0.2',
   protocol: 1,
+  updateUrl: 'https://raw.githubusercontent.com/cwtsglin-ui/HGhub-Plugin/main/plugins/huangguo.source.js',
   description: '黄果短剧（huangguoai.com）：首页分区、分类与榜单、搜索、详情、HLS 播放与图文。封面走站点 AES-CBC 图床协议并剥掉会过期的 auth_key；取流按签名真实到期时间声明 expiresAt；空分类自动隐藏。',
-  author: 'community',
+  author: 'cwtsglin-ui',
+  homepage: 'https://github.com/cwtsglin-ui/HGhub-Plugin',
   kind: 'source',
   mature: true,
   // linkDomains 只用于「粘贴链接选插件」，图床与播放 CDN 不参与匹配。
@@ -131,10 +133,14 @@ export default function (hg) {
 
   async function api(path, opts) {
     const o = opts || {};
+    const hdrs = headers();
+    // 站点播放接口按 Content-Type 分流：缺 application/json 会直接回「播放参数无效」。
+    // 不能只依赖宿主对 body.json 的自动补头（开发版宿主存在不补头的缺口）。
+    if (o.body !== undefined) hdrs['Content-Type'] = 'application/json';
     const req = {
       url: origin() + path,
       method: o.method || 'GET',
-      headers: headers(),
+      headers: hdrs,
       responseType: 'json',
       timeoutMs: o.timeoutMs || 12000,
       retry: o.method === 'POST' ? 0 : 1,
@@ -672,8 +678,21 @@ export default function (hg) {
         const raw = data && data.streams;
         if (!raw || typeof raw !== 'object') fail('UPSTREAM_CHANGED', '播放结构已变化');
 
-        const codecs = Array.isArray(params && params.codecs) ? params.codecs : [];
-        const order = codecs.indexOf('hevc') >= 0 ? ['hevc', 'main', 'preview'] : ['main', 'hevc', 'preview'];
+        // 站点默认播 m3u8s[0]（h264 正片）；HEVC 放前面会在部分 WebView HLS 路径上先崩。
+        const order = ['main', 'hevc', 'preview'];
+
+        // 播放接口下发的 cdn 块声明清单/分片需要的鉴权头；不转发会在部分 CDN 节点 403。
+        const cdn = data.cdn && typeof data.cdn === 'object' ? data.cdn : null;
+        const cdnHeaders = {};
+        if (cdn) {
+          const authKey = typeof cdn.authKey === 'string' ? cdn.authKey : '';
+          const authValue = typeof cdn.authValue === 'string' ? cdn.authValue : '';
+          const app = cdn.app != null ? String(cdn.app) : '';
+          if ((cdn.m3u8Enabled === true || cdn.otherEnabled === true) && authKey && authValue) {
+            cdnHeaders[authKey] = authValue;
+            if (app) cdnHeaders['x-cdn-app'] = app;
+          }
+        }
 
         const streams = [];
         const seen = {};
@@ -687,7 +706,7 @@ export default function (hg) {
             kind: 'media',
             format: /\.m3u8(\?|$)/i.test(url) ? 'hls' : 'progressive',
             label: key === 'hevc' ? 'HEVC' : key === 'preview' ? '预览' : '正片',
-            headers: headers(),
+            headers: Object.assign(headers(), cdnHeaders),
           };
           if (key === 'hevc') stream.codec = 'hevc';
           streams.push(stream);
@@ -721,7 +740,12 @@ export default function (hg) {
         const m = u.pathname.match(/\/video\/(\d+)/);
         if (!m) return null;
         const out = { mediaId: m[1] };
-        const ep = u.searchParams.get('ep') || u.searchParams.get('episode') || '';
+        // 站点分集规范链接是 /video/{id}/ep-{n}/，查询串 ep/episode 是旧形态，两种都要认。
+        let ep = u.searchParams.get('ep') || u.searchParams.get('episode') || '';
+        if (!ep) {
+          const em = u.pathname.match(/\/ep-(\d+)\/?$/);
+          if (em) ep = em[1];
+        }
         if (/^\d+$/.test(ep)) out.episodeId = ep;
         return out;
       },
