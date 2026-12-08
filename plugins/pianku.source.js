@@ -1,11 +1,11 @@
 export const meta = {
   id: 'pianku.source',
   name: '片库',
-  version: '1.1.1',
+  version: '1.2.0',
   protocol: 1,
   kind: 'source',
   description:
-    '片库（4k01.pianku.online）：苹果CMS 模板自建站。首页分区、四个主分类与子分类、关键词搜索、详情与分集 HLS。播放页把片源写在 player_aaaa 里，其中「备用线路」「自营4K60帧」两条是直连 m3u8，腾讯/优酷/B站/爱奇艺那几条跳正版平台，按 external 交给系统打开。自有线路一律排在前面并作为默认线路，正版平台线路排在末尾、标签写明「外部打开」。',
+    '片库（4k01.pianku.online）：苹果CMS 模板自建站。首页分区、四个主分类与子分类、关键词搜索、详情与分集 HLS。播放页把片源写在 player_aaaa 里，其中「备用线路」「自营4K60帧」两条是直连 m3u8，腾讯/优酷/B站/爱奇艺那几条跳正版平台，按 external 交给系统打开。自有线路一律排在前面并作为默认线路；正版平台线路排在末尾，先按 kind:"page" 交给解析器插件，再留一条 kind:"external" 给系统浏览器。首页只展示抽查到自有片源的分区，正版平台专区（B站等）与纯正版页的条目不进首页。',
   mature: false,
   linkDomains: ['pianku.online'],
   defaultHeaders: {
@@ -53,6 +53,17 @@ function externalStream(url, label, from) {
   if (app) stream.external = { app };
   stream.label = (app || trim(label) || '外部打开').slice(0, 60) + ' · 外部打开';
   return stream;
+}
+
+// 正版平台页给两条：第一条 kind:"page" 交给解析器插件（装了腾讯/优酷解析器就能直接播），
+// 第二条 kind:"external" 交给系统浏览器，供宿主播放设置里切换。
+function platformStreams(url, from) {
+  const app = appOf(from, url);
+  const name = (app || trim(from) || '正版平台').slice(0, 40);
+  return [
+    { url, kind: 'page', label: `${name} · 解析播放`.slice(0, 60) },
+    externalStream(url, from, from),
+  ];
 }
 
 const CAT_TYPE = { 20: 'movie', 37: 'series', 43: 'anime', 45: 'variety' };
@@ -124,6 +135,85 @@ export default function (hg) {
 
   async function fetchDoc(path, ctx, ttl) {
     return hg.html.parse(await fetchText(path, ctx, ttl));
+  }
+
+  // 一条片子有没有自有线路（直连 m3u8）只能从详情页的线路标签看出来：
+  // 「备用线路」「自营」「线路N」是站里自己的，「腾讯」「优酷」「B站」这些是正版平台页。
+  // 首页是「点开就播」的入口，正版平台页放进去就是一次必然失败的点击，所以列表层要
+  // 尽量剔掉。这里只正则扫 data-target，不建 DOM 树；结论写进插件存储，后续首页
+  // 不再请求。
+  const VERDICT_TTL = 7 * 86400;
+  const verdictCache = new Map();
+
+  async function lineVerdict(id, ctx) {
+    if (verdictCache.has(id)) return verdictCache.get(id);
+    try {
+      const hit = await hg.storage.get(`pv${id}`);
+      if (hit === 'own' || hit === 'plat') {
+        verdictCache.set(id, hit);
+        return hit;
+      }
+    } catch {
+      /* 存储不可用就当作没缓存 */
+    }
+    let text;
+    try {
+      text = await fetchText(`/voddetail/${id}.html`, ctx, 21600);
+    } catch {
+      return 'unknown';
+    }
+    const labels = [];
+    const re = /data-target="playlist-\d+"[^>]*>([^<]*)</g;
+    let m;
+    while ((m = re.exec(text))) {
+      const label = trim(m[1]);
+      if (label) labels.push(label);
+    }
+    if (!labels.length) return 'unknown';
+    const verdict = labels.some(label => !PLATFORM_TAB.test(label)) ? 'own' : 'plat';
+    verdictCache.set(id, verdict);
+    try {
+      await hg.storage.set(`pv${id}`, verdict, { ttlSec: VERDICT_TTL });
+    } catch {
+      /* 存不下不影响本次结果 */
+    }
+    return verdict;
+  }
+
+  // 首页分区过滤：平台专区（B站等）整块不要，纯正版页的条目和分区也不要。
+  const PROBE_PER_SECTION = 3;
+  const PROBE_MAX = 24;
+
+  async function filterSections(sections, ctx) {
+    const kept = sections.filter(sec => !PLATFORM_TAB.test(sec.title));
+    const verdicts = new Map();
+    const pending = [];
+    let budget = PROBE_MAX;
+    for (let round = 0; round < PROBE_PER_SECTION && budget > 0; round++) {
+      for (const sec of kept) {
+        if (budget <= 0) break;
+        const item = sec.items[round];
+        if (!item) continue;
+        budget--;
+        pending.push(
+          lineVerdict(item.id, ctx).then(verdict => {
+            if (verdict !== 'unknown') verdicts.set(item.id, verdict);
+          })
+        );
+      }
+    }
+    await Promise.allSettled(pending);
+    const out = [];
+    for (const sec of kept) {
+      const probed = sec.items.filter(item => verdicts.has(item.id));
+      const dead = probed.filter(item => verdicts.get(item.id) === 'plat');
+      // 抽查到 2 条以上且全是正版页：这块就是正版导航，整块别放首页
+      if (probed.length >= 2 && dead.length === probed.length) continue;
+      const items = sec.items.filter(item => verdicts.get(item.id) !== 'plat');
+      if (items.length < 3) continue;
+      out.push({ ...sec, items });
+    }
+    return out;
   }
 
   function cardOf(anchor) {
@@ -329,7 +419,15 @@ export default function (hg) {
           if (!items.length) throw new hg.PluginError('UPSTREAM_CHANGED', '首页结构已变化');
           sections.push({ id: 'latest', title: '最新收录', layout: 'grid', items });
         }
-        return { items: sections, next: null };
+        // 过滤失败就原样返回，首页宁可脏一点，也不能空。
+        let shown = sections;
+        try {
+          const filtered = await filterSections(sections, ctx);
+          if (filtered.length) shown = filtered;
+        } catch {
+          /* 保持原样 */
+        }
+        return { items: shown, next: null };
       },
     },
 
@@ -416,8 +514,8 @@ export default function (hg) {
         if (!url) throw new hg.PluginError('CONTENT_LOCKED', '这条线路没有给出地址');
         const from = trim(cfg.from);
         if (!/\.m3u8(\?|$)/i.test(url)) {
-          // 正版平台页：宿主播不了，但地址本身有效，交系统打开。
-          if (/^https?:\/\//i.test(url)) return { streams: [externalStream(url, from, from)] };
+          // 正版平台页：宿主播不了。先给解析器一次机会，再留一条交系统打开的退路。
+          if (/^https?:\/\//i.test(url)) return { streams: platformStreams(url, from) };
           throw new hg.PluginError('CONTENT_LOCKED', `${from || '这条线路'} 没有可播放的地址`);
         }
         return {

@@ -30,7 +30,7 @@ HGhub 客户端下载：<https://github.com/Minireel/HGhub/releases>
 | `dbku.source` 独播库 | 首页 / 分类 / 筛选 / 搜索 / 详情 / 播放 | |
 | `yingxi.source` 影夕视频 | 首页 / 分类 / 筛选 / 搜索 / 详情 / 播放 | |
 | `hhkan.source` 好好看 | 首页 / 分类 / 搜索 / 详情 / 播放 | |
-| `pianku.source` 片库 | 首页 / 分类 / 搜索 / 详情 / 播放 | |
+| `pianku.source` 片库 | 首页 / 分类 / 搜索 / 详情 / 播放 | 首页只保留有自有片源的分区 |
 | `dpw.source` 66大片网 | 首页 / 分类 / 详情 / 播放 | 需要关闭🛩️ |
 | `lovebox.source` 18PORNY | 首页 / 分类 / 搜索 / 详情 / 播放 | 成人内容，「内容范围」选「完整」 |
 | `heiliao.source` 黑料网 | 首页 / 分类 / 搜索 / 详情 / 播放 | 成人内容，「内容范围」选「完整」 |
